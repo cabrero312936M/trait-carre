@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Trait &amp; Carré">
+<meta name="theme-color" content="#000000">
+<title>Trait &amp; Carré — la console de salon</title>
+<link rel="apple-touch-icon" href="icones/icone-180.png">
+<link rel="icon" type="image/png" href="icones/icone-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;overscroll-behavior:none;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:default}
+/* effet « vieille télé » : lignes de balayage + coins assombris (le halo est fait dans le canvas) */
+#tele{position:fixed;inset:0;pointer-events:none;display:none;
+  background:repeating-linear-gradient(to bottom,rgba(0,0,0,0) 0 2px,rgba(0,0,0,.25) 2px 3px),
+             radial-gradient(ellipse at center,rgba(0,0,0,0) 62%,rgba(0,0,0,.6) 100%)}
+body.tele #tele{display:block}
+</style>
+</head>
+<body>
+<canvas id="ecran"></canvas>
+<div id="tele"></div>
+<script>
+"use strict";
+/* =====================================================================
+   Trait & Carré — trois jeux de raquettes façon console de salon des
+   années 70 : tennis, hockey, casse-brique. Noir et blanc, balle carrée,
+   raquettes en trait, bips carrés. 1 ou 2 joueurs.
+   Tout est dessiné dans une grille logique de H = 150 unités de haut
+   (la largeur W dépend de l'écran) puis agrandi : d'où les gros pixels.
+   ===================================================================== */
+const H = 150, PAS = 1 / 240;            // pas de simulation fixe (pas de balle qui traverse)
+const cv = document.getElementById("ecran"), cx = cv.getContext("2d");
+let W = 200, S = 4, OX = 0, DPR = 1;
+
+/* ---------- options et records (gardés sur l'iPad) ---------- */
+const OPT_DEF = {jeu: "tennis", joueurs: 1, niveau: 1, vitesse: 0, son: true, tele: true};
+let opt = Object.assign({}, OPT_DEF);
+try { Object.assign(opt, JSON.parse(localStorage.getItem("trait-carre-options") || "{}")); } catch (e) {}
+let records = {};
+try { records = JSON.parse(localStorage.getItem("trait-carre-records") || "{}"); } catch (e) {}
+function sauver() {
+  try {
+    localStorage.setItem("trait-carre-options", JSON.stringify(opt));
+    localStorage.setItem("trait-carre-records", JSON.stringify(records));
+  } catch (e) {}
+}
+
+/* ---------- police 3×5 « gros pixels » ---------- */
+const FONT = {
+  A:"010101111101101", B:"110101110101110", C:"011100100100011", D:"110101101101110", E:"111100110100111",
+  F:"111100110100100", G:"011100101101011", H:"101101111101101", I:"111010010010111", J:"001001001101010",
+  K:"101101110101101", L:"100100100100111", M:"101111111101101", N:"110101101101101", O:"010101101101010",
+  P:"110101110100100", Q:"010101101110011", R:"110101110101101", S:"011100010001110", T:"111010010010010",
+  U:"101101101101111", V:"101101101101010", W:"101101111111101", X:"101101010101101", Y:"101101010010010",
+  Z:"111001010100111",
+  "0":"111101101101111", "1":"010110010010111", "2":"111001111100111", "3":"111001111001111", "4":"101101111001001",
+  "5":"111100111001111", "6":"111100111101111", "7":"111001001001001", "8":"111101111101111", "9":"111101111001111",
+  "-":"000000111000000", ".":"000000000000010", ":":"000010000010000", "!":"010010010000010", "?":"111001010000010",
+  "'":"010010000000000", "&":"010101010101011", "/":"001001010100100", ">":"100010001010100", "<":"001010100010001",
+  "+":"000010111010000", " ":"000000000000000"
+};
+const norm = s => String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+const largeur = (s, k) => { s = norm(s); return s.length ? (s.length * 4 - 1) * k : 0; };
+
+/* ---------- dessin ---------- */
+let BLANC = "#fff";
+// R : rectangle calé sur la grille logique (objets du jeu : le mouvement « saute » d'un gros pixel à l'autre)
+function R(x, y, w, h) { P(Math.round(x), Math.round(y), w, h); }
+// P : rectangle libre (texte, briques)
+function P(x, y, w, h) {
+  const a = Math.round(OX + x * S), b = Math.round(y * S);
+  cx.fillRect(a, b, Math.round(OX + (x + w) * S) - a, Math.round((y + h) * S) - b);
+}
+function texte(s, x, y, k, al) {
+  s = norm(s);
+  const w = largeur(s, k);
+  const x0 = al === "c" ? x - w / 2 : al === "d" ? x - w : x;
+  for (let i = 0; i < s.length; i++) {
+    const g = FONT[s[i]]; if (!g) continue;
+    for (let j = 0; j < 15; j++) if (g[j] === "1") P(x0 + (i * 4 + j % 3) * k, y + ((j / 3) | 0) * k, k, k);
+  }
+}
+
+/* ---------- boutons (zones tactiles reconstruites à chaque image) ---------- */
+let ui = [];
+function bouton(label, cxu, y, k, sel, fn, terne) {
+  const w = largeur(label, k), pad = k * 1.4 + 1;
+  const box = {x: cxu - w / 2 - pad, y: y - pad, w: w + 2 * pad, h: 5 * k + 2 * pad, fn};
+  cx.globalAlpha = terne ? 0.3 : 1;
+  if (sel) {
+    cx.fillStyle = BLANC; P(box.x, box.y, box.w, box.h);
+    cx.fillStyle = "#000"; texte(label, cxu, y, k, "c"); cx.fillStyle = BLANC;
+  } else texte(label, cxu, y, k, "c");
+  cx.globalAlpha = 1;
+  ui.push(box);
+  return box.w;
+}
+function rangee(label, cxu, y, choix, val, cle, terne) {
+  cx.globalAlpha = terne ? 0.3 : 1; texte(label, cxu, y, 1, "c"); cx.globalAlpha = 1;
+  const pad = 2.4, gap = 4;
+  const ws = choix.map(c => largeur(c[0], 1) + 2 * pad);
+  let x = cxu - (ws.reduce((a, b) => a + b, 0) + gap * (choix.length - 1)) / 2;
+  choix.forEach((c, i) => {
+    bouton(c[0], x + ws[i] / 2, y + 10, 1, val === c[1], () => { opt[cle] = c[1]; sauver(); son.menu(); }, terne);
+    x += ws[i] + gap;
+  });
+}
+
+/* ---------- sons d'époque : ondes carrées très courtes ---------- */
+let ac = null;
+function audioOn() {
+  try {
+    if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state === "suspended") ac.resume();
+  } catch (e) {}
+}
+function bip(f, d, t0 = 0, vol = 0.13) {
+  if (!opt.son || !ac) return;
+  const t = ac.currentTime + 0.005 + t0, o = ac.createOscillator(), g = ac.createGain();
+  o.type = "square"; o.frequency.value = f;
+  g.gain.setValueAtTime(vol, t); g.gain.setValueAtTime(vol, t + d - 0.006); g.gain.linearRampToValueAtTime(0, t + d);
+  o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + d + 0.02);
+}
+const son = {
+  raquette: () => bip(490, 0.035),
+  mur:      () => bip(245, 0.03),
+  point:    () => bip(122, 0.28),
+  brique:   r  => bip([330, 392, 440, 523, 587, 698][r] || 440, 0.04),
+  menu:     () => bip(980, 0.02, 0, 0.08),
+  victoire: () => [523, 659, 784, 1047].forEach((f, i) => bip(f, 0.12, i * 0.13)),
+  defaite:  () => [392, 330, 262, 196].forEach((f, i) => bip(f, 0.16, i * 0.17)),
+};
+
+/* ---------- commandes : doigts, souris, clavier ---------- */
+const ptrs = new Map(), touches = new Set();
+const enUnites = e => ({x: (e.clientX * DPR - OX) / S, y: e.clientY * DPR / S});
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault(); audioOn();
+  const u = enUnites(e);
+  if (scene !== "jeu" || portrait()) { cliquer(u); return; }
+  if (u.y < 17 && Math.abs(u.x - W / 2) < 13) { mettrePause(); return; }
+  ptrs.set(e.pointerId, u);
+});
+cv.addEventListener("pointermove", e => {
+  if (ptrs.has(e.pointerId) || e.pointerType === "mouse") ptrs.set(e.pointerId, enUnites(e));
+});
+["pointerup", "pointercancel"].forEach(t => cv.addEventListener(t, e => { if (e.pointerType !== "mouse") ptrs.delete(e.pointerId); }));
+cv.addEventListener("pointerleave", e => ptrs.delete(e.pointerId));
+document.addEventListener("gesturestart", e => e.preventDefault());
+function cliquer(u) {
+  for (let i = ui.length - 1; i >= 0; i--) {
+    const b = ui[i];
+    if (u.x >= b.x - 2 && u.x <= b.x + b.w + 2 && u.y >= b.y - 2 && u.y <= b.y + b.h + 2) { b.fn(); return; }
+  }
+}
+addEventListener("keydown", e => {
+  audioOn();
+  const k = e.key.toLowerCase();
+  touches.add(k);
+  if (k === "escape" || k === "p") { if (scene === "jeu") mettrePause(); else if (scene === "pause") scene = "jeu"; }
+  if (k === "enter" || k === " ") {
+    if (scene === "menu") lancer(); else if (scene === "pause") scene = "jeu"; else if (scene === "fin") lancer();
+  }
+  if (k.startsWith("arrow") || k === " ") e.preventDefault();
+});
+addEventListener("keyup", e => touches.delete(e.key.toLowerCase()));
+addEventListener("blur", () => touches.clear());
+const t_ = k => touches.has(k) ? 1 : 0;
+// axe clavier d'un joueur : -1 haut/gauche, +1 bas/droite
+function axe(i, horizontal) {
+  if (horizontal) return t_("arrowright") + t_("d") - t_("arrowleft") - t_("q") - t_("a");
+  if (i === 0) return t_("s") - t_("w") - t_("z") + (opt.joueurs === 1 ? t_("arrowdown") - t_("arrowup") : 0);
+  return t_("arrowdown") - t_("arrowup");
+}
+// position du doigt pour chaque joueur (en unités) : moitié gauche = joueur 1, moitié droite = joueur 2
+function doigts() {
+  const out = [null, null];
+  for (const u of ptrs.values()) out[(opt.joueurs === 2 && u.x > W / 2) ? 1 : 0] = u;
+  return out;
+}
+// déplace une raquette verticale : le doigt donne une position absolue (comme les molettes d'époque)
+function piloterV(p, u, ax, dt, haut, bas) {
+  const course = bas - haut - p.h;
+  let cible = null;
+  if (u) cible = haut + Math.max(0, Math.min(1, (u.y - 14) / (H - 28))) * course;
+  else if (ax) cible = p.y + ax * 400;
+  if (cible !== null) {
+    const m = (u ? 520 : 150) * dt;
+    p.y += Math.max(-m, Math.min(m, cible - p.y));
+  }
+  p.y = Math.max(haut, Math.min(haut + course, p.y));
+}
+
+/* ---------- balle et rebonds ---------- */
+const nouvelleBalle = () => ({x: 0, y: 0, vx: 0, vy: 0, s: 3, sp: 0, visible: false});
+const chevauche = (b, p) => b.x < p.x + p.w && b.x + b.s > p.x && b.y < p.y + p.h && b.y + b.s > p.y;
+// rebond sur une raquette verticale : l'angle dépend de l'endroit touché (7 zones, comme à l'époque)
+function rebondV(p, b, vmax) {
+  if (!chevauche(b, p)) return false;
+  const dir = (b.x + b.s / 2 < p.x + p.w / 2) ? -1 : 1;
+  if (Math.sign(b.vx) === dir) return false;          // elle repart déjà
+  let rel = ((b.y + b.s / 2) - (p.y + p.h / 2)) / (p.h / 2 + b.s / 2);
+  rel = Math.round(Math.max(-1, Math.min(1, rel)) * 3) / 3;
+  const ang = rel * 0.85;
+  b.sp = Math.min(b.sp * 1.045, vmax);
+  b.vx = dir * b.sp * Math.cos(ang); b.vy = b.sp * Math.sin(ang);
+  b.x = dir < 0 ? p.x - b.s : p.x + p.w;
+  return true;
+}
+// où sera la balle (en y) quand elle atteindra x, en tenant compte des rebonds haut/bas
+function predire(b, x, haut, bas) {
+  if (!b.vx) return b.y;
+  const t = (x - b.x) / b.vx;
+  if (t < 0) return b.y;
+  const span = bas - b.s - haut;
+  let y = b.y - haut + b.vy * t;
+  y = ((y % (2 * span)) + 2 * span) % (2 * span);
+  if (y > span) y = 2 * span - y;
+  return y + haut;
+}
+
+/* ---------- l'ordinateur ---------- */
+const NIV = [
+  {react: 0.30, err: 13, vit: 70},     // facile
+  {react: 0.17, err: 6,  vit: 100},    // moyen
+  {react: 0.08, err: 2,  vit: 150},    // fort
+];
+const nouvelleIA = () => ({t: 0, cible: H / 2, err: 0, sens: 0});
+function iaBouger(ia, p, dt, haut, bas) {
+  const m = NIV[opt.niveau].vit * dt, d = ia.cible - (p.y + p.h / 2);
+  p.y += Math.max(-m, Math.min(m, d));
+  p.y = Math.max(haut, Math.min(bas - p.h, p.y));
+}
+function iaVise(ia, b, p) {   // nouveau tir vers lui : on change l'erreur et l'angle visé
+  const n = NIV[opt.niveau];
+  ia.err = (Math.random() * 2 - 1) * (n.err + p.h * 0.33);
+}
+
+/* =====================================================================
+   TENNIS
+   ===================================================================== */
+function Tennis() {
+  const HAUT = 4, BAS = H - 4, PH = 16, BUT = 11;
+  const v0 = opt.vitesse ? 92 : 74, vmax = opt.vitesse ? 205 : 170;
+  const g = {score: [0, 0], horizontal: false};
+  const b = nouvelleBalle(), ia = nouvelleIA(); g.balle = b;
+  const p = [{x: 0, y: H / 2 - PH / 2, w: 2, h: PH}, {x: 0, y: H / 2 - PH / 2, w: 2, h: PH}];
+  let attente = 2.6, versGauche = Math.random() < 0.5;
+  g.intro = attente;
+  g.disposer = () => { p[0].x = 10; p[1].x = W - 12; if (b.x > W) b.x = W; };
+  g.disposer();
+  function servir() {
+    b.x = W / 2 - 1.5; b.y = HAUT + 22 + Math.random() * (BAS - HAUT - 47); b.sp = v0;
+    const a = (0.2 + Math.random() * 0.45) * (Math.random() < 0.5 ? -1 : 1), d = versGauche ? -1 : 1;
+    b.vx = d * v0 * Math.cos(a); b.vy = v0 * Math.sin(a); b.visible = true;
+  }
+  g.update = dt => {
+    const u = doigts();
+    piloterV(p[0], u[0], axe(0), dt, HAUT, BAS);
+    if (opt.joueurs === 2) piloterV(p[1], u[1], axe(1), dt, HAUT, BAS);
+    else {
+      ia.t -= dt;
+      const versMoi = b.visible && b.vx > 0;
+      if (versMoi && ia.sens <= 0) iaVise(ia, b, p[1]);
+      ia.sens = b.visible ? Math.sign(b.vx) : 0;
+      if (ia.t <= 0) {
+        ia.t = NIV[opt.niveau].react;
+        ia.cible = versMoi ? predire(b, p[1].x - b.s, HAUT, BAS) + b.s / 2 + ia.err : (HAUT + BAS) / 2;
+      }
+      iaBouger(ia, p[1], dt, HAUT, BAS);
+    }
+    if (!b.visible) { attente -= dt; if (attente <= 0) servir(); return; }
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.y < HAUT) { b.y = HAUT; b.vy = Math.abs(b.vy); son.mur(); }
+    if (b.y + b.s > BAS) { b.y = BAS - b.s; b.vy = -Math.abs(b.vy); son.mur(); }
+    for (const q of p) if (rebondV(q, b, vmax)) son.raquette();
+    if (b.x + b.s < 0 || b.x > W) {
+      const gagnant = b.x > W ? 0 : 1;
+      g.score[gagnant]++; son.point(); b.visible = false; attente = 1.2;
+      versGauche = gagnant === 1;                       // on sert vers celui qui vient de perdre le point
+      if (g.score[gagnant] >= BUT) finir(gagnant, g.score);
+    }
+  };
+  g.draw = () => {
+    R(0, HAUT - 2, W, 2); R(0, BAS, W, 2);
+    for (let y = HAUT + 2; y < BAS - 2; y += 8) R(Math.floor(W / 2) - 0.5, y, 1, 4);
+    texte(g.score[0], W / 2 - 13, 10, 4, "d"); texte(g.score[1], W / 2 + 13, 10, 4, "g");
+    for (const q of p) R(q.x, q.y, q.w, q.h);
+    if (b.visible) R(b.x, b.y, b.s, b.s);
+  };
+  g.aide = () => opt.joueurs === 2
+    ? ["CHACUN GLISSE LE DOIGT SUR SA MOITIE", "PREMIER A 11 POINTS"]
+    : ["GLISSE LE DOIGT POUR BOUGER TA RAQUETTE", "PREMIER A 11 POINTS"];
+  return g;
+}
+
+/* =====================================================================
+   HOCKEY — chaque joueur a un gardien et un attaquant qui bougent ensemble
+   ===================================================================== */
+function Hockey() {
+  const HAUT = 4, BAS = H - 4, PH = 12, BUT = 7, CAGE = 19;   // demi-hauteur de la cage
+  const GH = H / 2 - CAGE, GB = H / 2 + CAGE;
+  const v0 = opt.vitesse ? 92 : 74, vmax = opt.vitesse ? 200 : 165;
+  const g = {score: [0, 0], horizontal: false};
+  const b = nouvelleBalle(), ia = nouvelleIA(); g.balle = b;
+  const j = [{y: H / 2 - PH / 2, xs: [0, 0]}, {y: H / 2 - PH / 2, xs: [0, 0]}];
+  let attente = 2.6, versGauche = Math.random() < 0.5;
+  g.intro = attente;
+  g.disposer = () => { j[0].xs = [11, Math.round(W * 0.64)]; j[1].xs = [W - 13, Math.round(W * 0.36) - 2]; };
+  g.disposer();
+  const raq = i => j[i].xs.map(x => ({x, y: j[i].y, w: 2, h: PH}));
+  function servir() {
+    b.x = W / 2 - 1.5; b.y = H / 2 - 1.5 + (Math.random() * 40 - 20); b.sp = v0;
+    const a = (0.25 + Math.random() * 0.4) * (Math.random() < 0.5 ? -1 : 1), d = versGauche ? -1 : 1;
+    b.vx = d * v0 * Math.cos(a); b.vy = v0 * Math.sin(a); b.visible = true;
+  }
+  function iaHockey(dt) {
+    ia.t -= dt;
+    const [gx, fx] = j[1].xs;
+    if (b.visible && b.vx > 0 && ia.sens <= 0) iaVise(ia, b, {h: PH});
+    ia.sens = b.visible ? Math.sign(b.vx) : 0;
+    if (ia.t <= 0) {
+      ia.t = NIV[opt.niveau].react;
+      if (!b.visible) ia.cible = H / 2;
+      else if (b.vx > 0) {                     // elle vient : on place la raquette qu'elle va croiser
+        const px = b.x + b.s < fx ? fx : gx;
+        ia.cible = predire(b, px - b.s, HAUT, BAS) + b.s / 2 + ia.err;
+      } else if (b.x > fx + 2) {               // elle s'en va, l'attaquant est devant : on l'écarte
+        ia.cible = b.y + (b.y > H / 2 ? -24 : 24);
+      } else ia.cible = b.y + b.s / 2;          // on suit pour le retour
+    }
+    const p = {y: j[1].y, h: PH};
+    iaBouger(ia, p, dt, HAUT, BAS); j[1].y = p.y;
+  }
+  g.update = dt => {
+    const u = doigts();
+    const p0 = {y: j[0].y, h: PH}; piloterV(p0, u[0], axe(0), dt, HAUT, BAS); j[0].y = p0.y;
+    if (opt.joueurs === 2) { const p1 = {y: j[1].y, h: PH}; piloterV(p1, u[1], axe(1), dt, HAUT, BAS); j[1].y = p1.y; }
+    else iaHockey(dt);
+    if (!b.visible) { attente -= dt; if (attente <= 0) servir(); return; }
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.y < HAUT) { b.y = HAUT; b.vy = Math.abs(b.vy); son.mur(); }
+    if (b.y + b.s > BAS) { b.y = BAS - b.s; b.vy = -Math.abs(b.vy); son.mur(); }
+    const dansCage = b.y >= GH && b.y + b.s <= GB;
+    let gagnant = -1;
+    if (b.x < 4) { if (dansCage) gagnant = 1; else { b.x = 4; b.vx = Math.abs(b.vx); son.mur(); } }
+    if (b.x + b.s > W - 4) { if (dansCage) gagnant = 0; else { b.x = W - 4 - b.s; b.vx = -Math.abs(b.vx); son.mur(); } }
+    if (gagnant < 0) { for (const q of [...raq(0), ...raq(1)]) if (rebondV(q, b, vmax)) { son.raquette(); break; } }
+    else {
+      g.score[gagnant]++; son.point(); b.visible = false; attente = 1.3; versGauche = gagnant === 1;
+      if (g.score[gagnant] >= BUT) finir(gagnant, g.score);
+    }
+  };
+  g.draw = () => {
+    R(0, HAUT - 2, W, 2); R(0, BAS, W, 2);
+    R(2, HAUT, 2, GH - HAUT); R(2, GB, 2, BAS - GB);
+    R(W - 4, HAUT, 2, GH - HAUT); R(W - 4, GB, 2, BAS - GB);
+    R(0, GH - 1, 2, 1); R(0, GB, 2, 1); R(W - 2, GH - 1, 2, 1); R(W - 2, GB, 2, 1);   // petits poteaux
+    for (let y = HAUT + 2; y < BAS - 2; y += 8) R(Math.floor(W / 2) - 0.5, y, 1, 4);
+    texte(g.score[0], W / 2 - 11, 10, 3, "d"); texte(g.score[1], W / 2 + 11, 10, 3, "g");
+    for (const q of [...raq(0), ...raq(1)]) R(q.x, q.y, q.w, q.h);
+    if (b.visible) R(b.x, b.y, b.s, b.s);
+  };
+  g.aide = () => [opt.joueurs === 2 ? "CHACUN GLISSE LE DOIGT SUR SA MOITIE" : "TON GARDIEN ET TON AVANT BOUGENT ENSEMBLE",
+                  "PREMIER A 7 BUTS"];
+  return g;
+}
+
+/* =====================================================================
+   CASSE-BRIQUE — à deux, on joue chacun son tour, chacun son mur
+   ===================================================================== */
+function CasseBrique() {
+  const MUR_H = 13, HAUT = 15, COLS = 14, LIGNES = 6, Y0 = 33, PTS = [1, 1, 3, 3, 5, 5];
+  const v0 = opt.vitesse ? 84 : 68, vmax = opt.vitesse ? 175 : 150;
+  const g = {horizontal: true};
+  const b = nouvelleBalle(); g.balle = b;
+  let FW = 170, X0 = 20, bw = 12;
+  const nouveauMur = () => {
+    const m = [];
+    for (let r = 0; r < LIGNES; r++) for (let c = 0; c < COLS; c++) m.push({c, rang: LIGNES - 1 - r, y: Y0 + r * 5, vie: true});
+    return m;
+  };
+  const js = [];
+  for (let i = 0; i < opt.joueurs; i++) js.push({score: 0, balles: 3, mur: nouveauMur(), touches: 0, haut: false, petite: false});
+  let cur = 0, attente = 2.6, message = "";
+  g.intro = attente;
+  const pad = {x: 0, y: H - 12, w: 18, h: 2};
+  g.disposer = () => {
+    FW = Math.min(W - 12, 176); X0 = Math.round((W - FW) / 2); bw = FW / COLS;
+    pad.x = Math.max(X0, Math.min(X0 + FW - pad.w, pad.x || X0 + FW / 2 - pad.w / 2));
+  };
+  g.disposer();
+  const brique = br => ({x: X0 + br.c * bw + 0.5, y: br.y, w: bw - 1, h: 4});
+  const J = () => js[cur];
+  function vitesse() {
+    const jj = J();
+    return Math.min(vmax, v0 * (1 + (jj.touches >= 4 ? 0.13 : 0) + (jj.touches >= 12 ? 0.13 : 0) + (jj.haut ? 0.17 : 0)));
+  }
+  function servir() {
+    pad.w = J().petite ? 11 : 18;
+    b.x = X0 + 10 + Math.random() * (FW - 23); b.y = Y0 + LIGNES * 5 + 12; b.sp = vitesse();
+    const a = (0.35 + Math.random() * 0.3) * (Math.random() < 0.5 ? -1 : 1);
+    b.vx = b.sp * Math.sin(a); b.vy = b.sp * Math.cos(a); b.visible = true; message = "";
+  }
+  g.update = dt => {
+    pad.w = J().petite ? 11 : 18;
+    const u = doigts()[0], ax = axe(0, true);
+    let cible = null;
+    if (u) cible = X0 + Math.max(0, Math.min(1, (u.x - X0 - 12) / (FW - 24))) * (FW - pad.w);
+    else if (ax) cible = pad.x + ax * 400;
+    if (cible !== null) { const m = (u ? 520 : 160) * dt; pad.x += Math.max(-m, Math.min(m, cible - pad.x)); }
+    pad.x = Math.max(X0, Math.min(X0 + FW - pad.w, pad.x));
+
+    if (!b.visible) { attente -= dt; if (attente <= 0) servir(); return; }
+    const px = b.x, py = b.y, jj = J();
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.x < X0) { b.x = X0; b.vx = Math.abs(b.vx); son.mur(); }
+    if (b.x + b.s > X0 + FW) { b.x = X0 + FW - b.s; b.vx = -Math.abs(b.vx); son.mur(); }
+    if (b.y < HAUT) {
+      b.y = HAUT; b.vy = Math.abs(b.vy); son.mur();
+      if (!jj.petite) { jj.petite = true; }                // a touché le fond : la raquette rétrécit
+    }
+    // raquette
+    if (b.vy > 0 && chevauche(b, pad)) {
+      let rel = ((b.x + b.s / 2) - (pad.x + pad.w / 2)) / (pad.w / 2 + b.s / 2);
+      rel = Math.round(Math.max(-1, Math.min(1, rel)) * 3) / 3;
+      let a = rel * 1.0;
+      if (!rel) a = 0.12 * (b.vx < 0 ? -1 : 1);
+      jj.touches++; b.sp = vitesse();
+      b.vx = b.sp * Math.sin(a); b.vy = -b.sp * Math.cos(a); b.y = pad.y - b.s;
+      son.raquette();
+    }
+    // briques (une seule par pas)
+    for (const br of jj.mur) {
+      if (!br.vie) continue;
+      const q = brique(br);
+      if (!chevauche(b, q)) continue;
+      br.vie = false; jj.score += PTS[br.rang]; son.brique(br.rang);
+      if (px + b.s <= q.x || px >= q.x + q.w) b.vx = -b.vx; else b.vy = -b.vy;
+      if (br.rang >= 4 && !jj.haut) { jj.haut = true; const k = vitesse() / b.sp; b.vx *= k; b.vy *= k; b.sp *= k; }
+      if (!jj.mur.some(x => x.vie)) {                       // mur fini : on en remonte un
+        jj.mur = nouveauMur(); jj.petite = false; jj.haut = false; jj.touches = 0;
+        b.visible = false; attente = 1.6; message = "NOUVEAU MUR !"; son.victoire();
+      }
+      break;
+    }
+    // balle perdue
+    if (b.y > H + 4) {
+      b.visible = false; jj.balles--; son.point();
+      jj.touches = 0; jj.haut = false;
+      const n = js.length;
+      let suivant = -1;
+      for (let k = 1; k <= n; k++) { const i = (cur + k) % n; if (js[i].balles > 0) { suivant = i; break; } }
+      if (suivant < 0) { finCasse(); return; }
+      attente = 1.5;
+      if (n === 2 && suivant !== cur) message = "A TOI JOUEUR " + (suivant + 1);
+      else message = jj.balles === 1 ? "DERNIERE BALLE" : "";
+      cur = suivant;
+    }
+  };
+  function finCasse() {
+    const cle = "casse-" + (opt.vitesse ? "rapide" : "lente");
+    const meilleur = Math.max(...js.map(x => x.score));
+    const nouveau = meilleur > (records[cle] || 0);
+    if (nouveau) { records[cle] = meilleur; sauver(); }
+    if (js.length === 1) {
+      fin = {titre: "FIN DE PARTIE", sous: "SCORE " + js[0].score + (nouveau ? " - NOUVEAU RECORD !" : "   RECORD " + (records[cle] || 0))};
+      nouveau ? son.victoire() : son.defaite();
+    } else {
+      const [a, c] = [js[0].score, js[1].score];
+      fin = {titre: a === c ? "EGALITE !" : "JOUEUR " + (a > c ? 1 : 2) + " GAGNE", sous: a + " A " + c + (nouveau ? " - NOUVEAU RECORD !" : "")};
+      son.victoire();
+    }
+    scene = "fin";
+  }
+  g.draw = () => {
+    R(X0 - 2, MUR_H, FW + 4, 2); R(X0 - 2, MUR_H, 2, H - MUR_H); R(X0 + FW, MUR_H, 2, H - MUR_H);
+    const j0 = js[0];
+    cx.globalAlpha = js.length === 2 && cur !== 0 ? 0.35 : 1;
+    texte(String(j0.score).padStart(3, "0"), X0, 2, 2, "g");
+    for (let i = 0; i < j0.balles - (cur === 0 && b.visible ? 1 : 0); i++) R(X0 + 26 + i * 5, 7, 3, 3);
+    cx.globalAlpha = 1;
+    if (js.length === 2) {
+      const j1 = js[1];
+      cx.globalAlpha = cur !== 1 ? 0.35 : 1;
+      texte(String(j1.score).padStart(3, "0"), X0 + FW, 2, 2, "d");
+      for (let i = 0; i < j1.balles - (cur === 1 && b.visible ? 1 : 0); i++) R(X0 + FW - 29 - i * 5, 7, 3, 3);
+      cx.globalAlpha = 1;
+    } else {
+      const rec = records["casse-" + (opt.vitesse ? "rapide" : "lente")] || 0;
+      texte("RECORD " + rec, X0 + FW, 5, 1, "d");
+    }
+    for (const br of J().mur) if (br.vie) { const q = brique(br); P(q.x, q.y, q.w, q.h); }
+    R(pad.x, pad.y, pad.w, pad.h);
+    if (b.visible) R(b.x, b.y, b.s, b.s);
+    if (message) texte(message, W / 2, 92, 2, "c");
+  };
+  g.aide = () => [opt.joueurs === 2 ? "CHACUN SON TOUR - 3 BALLES CHACUN" : "3 BALLES - CASSE TOUT LE MUR",
+                  "GLISSE LE DOIGT DE GAUCHE A DROITE"];
+  return g;
+}
+
+/* =====================================================================
+   SCÈNES : menu, jeu, pause, fin
+   ===================================================================== */
+let scene = "menu", jeu = null, fin = null;
+const attrait = {x: 40, y: 60, vx: 55, vy: 38};     // la balle qui rebondit derrière le menu
+const portrait = () => innerHeight > innerWidth * 1.05;
+
+function lancer() {
+  audioOn(); son.menu();
+  jeu = opt.jeu === "tennis" ? Tennis() : opt.jeu === "hockey" ? Hockey() : CasseBrique();
+  ptrs.clear(); fin = null; scene = "jeu";
+}
+function mettrePause() { if (scene === "jeu") { scene = "pause"; son.menu(); } }
+function versMenu() { scene = "menu"; jeu = null; son.menu(); }
+function finir(gagnant, score) {
+  if (opt.joueurs === 2) { fin = {titre: "JOUEUR " + (gagnant + 1) + " GAGNE", sous: score[0] + " A " + score[1]}; son.victoire(); }
+  else if (gagnant === 0) { fin = {titre: "GAGNE !", sous: score[0] + " A " + score[1] + " - BRAVO"}; son.victoire(); }
+  else { fin = {titre: "PERDU", sous: score[0] + " A " + score[1] + " - L'ORDINATEUR GAGNE"}; son.defaite(); }
+  scene = "fin";
+}
+
+function dessinerMenu() {
+  cx.globalAlpha = 0.28; R(attrait.x, attrait.y, 3, 3); cx.globalAlpha = 1;
+  texte("TRAIT ET CARRE", W / 2, 8, 3, "c");
+  texte("LA CONSOLE DE SALON - NOIR ET BLANC", W / 2, 27, 1, "c");
+  const gx = W * 0.27, ox = W * 0.73;
+  texte("CHOISIS TON JEU", gx, 41, 1, "c");
+  bouton("TENNIS", gx, 54, 2, opt.jeu === "tennis", () => { opt.jeu = "tennis"; sauver(); son.menu(); });
+  bouton("HOCKEY", gx, 72, 2, opt.jeu === "hockey", () => { opt.jeu = "hockey"; sauver(); son.menu(); });
+  bouton("CASSE-BRIQUE", gx, 90, 2, opt.jeu === "casse", () => { opt.jeu = "casse"; sauver(); son.menu(); });
+  rangee("JOUEURS", ox, 41, [["1 JOUEUR", 1], ["2 JOUEURS", 2]], opt.joueurs, "joueurs");
+  rangee("ORDINATEUR", ox, 63, [["FACILE", 0], ["MOYEN", 1], ["FORT", 2]], opt.niveau, "niveau",
+         opt.joueurs === 2 || opt.jeu === "casse");
+  rangee("VITESSE", ox, 85, [["LENTE", 0], ["RAPIDE", 1]], opt.vitesse, "vitesse");
+  bouton("JOUER", W / 2, 120, 3, true, lancer);
+  bouton("SON : " + (opt.son ? "OUI" : "NON"), 26, 137, 1, false, () => { opt.son = !opt.son; sauver(); son.menu(); });
+  bouton("ECRAN : " + (opt.tele ? "TELE" : "NET"), W - 28, 137, 1, false, () => { opt.tele = !opt.tele; sauver(); son.menu(); });
+}
+function cadre(titre, sous, b1, f1, b2, f2) {
+  const w = Math.max(150, largeur(sous, 1) + 20), x = W / 2 - w / 2;
+  cx.fillStyle = "#000"; P(x, 44, w, 64);
+  cx.fillStyle = BLANC; P(x, 44, w, 1); P(x, 107, w, 1); P(x, 44, 1, 64); P(x + w - 1, 44, 1, 64);
+  texte(titre, W / 2, 52, 2, "c");
+  texte(sous, W / 2, 69, 1, "c");
+  const w1 = largeur(b1, 2) + 7.6, w2 = largeur(b2, 2) + 7.6, tot = w1 + w2 + 10;
+  bouton(b1, W / 2 - tot / 2 + w1 / 2, 88, 2, true, f1);
+  bouton(b2, W / 2 + tot / 2 - w2 / 2, 88, 2, false, f2);
+}
+function dessinerPause() {
+  cx.fillStyle = "#000"; R(W / 2 - 6, 4, 12, 11); cx.fillStyle = BLANC;
+  cx.globalAlpha = 0.55; R(W / 2 - 3, 6, 2, 7); R(W / 2 + 1, 6, 2, 7); cx.globalAlpha = 1;
+}
+
+/* ---------- halo « télé » : l'image réduite puis ré-agrandie par-dessus, en mode additif ---------- */
+const halo = document.createElement("canvas"), hx = halo.getContext("2d");
+function appliquerHalo() {
+  const w = Math.max(1, Math.round(cv.width / 7)), h = Math.max(1, Math.round(cv.height / 7));
+  if (halo.width !== w || halo.height !== h) { halo.width = w; halo.height = h; }
+  hx.clearRect(0, 0, w, h); hx.imageSmoothingEnabled = true; hx.drawImage(cv, 0, 0, w, h);
+  cx.save(); cx.globalCompositeOperation = "lighter"; cx.globalAlpha = 0.55; cx.imageSmoothingEnabled = true;
+  cx.drawImage(halo, 0, 0, cv.width, cv.height); cx.restore();
+}
+
+function dessiner() {
+  document.body.classList.toggle("tele", !!opt.tele);
+  BLANC = opt.tele ? "#f4f4ee" : "#fff";
+  cx.fillStyle = opt.tele ? "#060606" : "#000"; cx.fillRect(0, 0, cv.width, cv.height);
+  cx.fillStyle = BLANC; ui = [];
+  if (portrait()) {
+    texte("TOURNE L'IPAD", W / 2, H / 2 - 12, 3, "c");
+    texte("EN PAYSAGE", W / 2, H / 2 + 8, 3, "c");
+  } else if (scene === "menu") dessinerMenu();
+  else {
+    jeu.draw();
+    if (scene === "jeu") {
+      dessinerPause();
+      if (jeu.intro > 0) { const l = jeu.aide(); texte(l[0], W / 2, 104, 1, "c"); texte(l[1], W / 2, 112, 1, "c"); }
+    } else if (scene === "pause") cadre("PAUSE", "LE JEU T'ATTEND", "REPRENDRE", () => { scene = "jeu"; son.menu(); }, "MENU", versMenu);
+    else if (scene === "fin") cadre(fin.titre, fin.sous, "REJOUER", lancer, "MENU", versMenu);
+  }
+  if (opt.tele) appliquerHalo();
+}
+
+function mettreAJour(dt) {
+  if (portrait()) return;
+  if (scene === "menu") {
+    const a = attrait;
+    a.x += a.vx * dt; a.y += a.vy * dt;
+    if (a.x < 0 || a.x > W - 3) { a.vx = -a.vx; a.x = Math.max(0, Math.min(W - 3, a.x)); }
+    if (a.y < 0 || a.y > H - 3) { a.vy = -a.vy; a.y = Math.max(0, Math.min(H - 3, a.y)); }
+  } else if (scene === "jeu") {
+    if (jeu.intro > 0) jeu.intro -= dt;
+    jeu.update(dt);
+  }
+}
+
+function redimensionner() {
+  DPR = window.devicePixelRatio || 1;
+  cv.width = Math.round(innerWidth * DPR); cv.height = Math.round(innerHeight * DPR);
+  S = cv.height / H; W = Math.max(120, Math.floor(cv.width / S)); OX = (cv.width - W * S) / 2;
+  if (jeu && jeu.disposer) jeu.disposer();
+}
+addEventListener("resize", redimensionner);
+document.addEventListener("visibilitychange", () => { if (document.hidden) mettrePause(); });
+redimensionner();
+
+let dernier = performance.now(), cumul = 0;
+function boucle(t) {
+  cumul += Math.min(0.1, (t - dernier) / 1000); dernier = t;
+  while (cumul >= PAS) { mettreAJour(PAS); cumul -= PAS; }
+  dessiner();
+  requestAnimationFrame(boucle);
+}
+requestAnimationFrame(boucle);
+
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
