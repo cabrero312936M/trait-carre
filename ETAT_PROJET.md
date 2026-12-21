@@ -58,8 +58,9 @@ Records casse-brique par vitesse dans `trait-carre-records`.
 ## Vérifié (21/12)
 Menu en 1180×820 et 1024×768, les 3 jeux affichés, aucune erreur console. Parties simulées en accéléré
 (6 combinaisons jeu × joueurs, puis robot contre l'ordinateur aux 3 niveaux, casse-brique 150 s) :
-scores, fins de partie, briques, raquette qui rétrécit OK. **Pas encore testé sur le vrai iPad.**
+scores, fins de partie, briques, raquette qui rétrécit OK.
+**Testé sur l'iPad par David le 21/12/2026 (version en ligne) : ça marche.**
 
 ## Pistes / questions ouvertes
-- Test iPad : réglage de la difficulté de l'ordinateur, taille des raquettes, volume des bips.
+- Retours de jeu à recueillir : réglage de la difficulté de l'ordinateur, taille des raquettes, volume des bips.
 - Idées : variante « squash » (mur unique, 2 joueurs en alternance), raquettes petites/grandes.
