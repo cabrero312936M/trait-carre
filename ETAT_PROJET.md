@@ -4,7 +4,11 @@
 
 Jeu pour iPad créé le 21/12/2026, même technique que Solitaire breton : un seul `index.html`
 (canvas + JS, sans dépendance), `sw.js` pour le hors-ligne, `manifest.webmanifest` pour l'écran d'accueil.
-**Pas encore de dépôt git ni de publication** (à faire comme Souffle/Solitaire si David le veut).
+Dépôt git public **`cabrero312936M/trait-carre`** (créé par David le 21/12, premier push `b4e331a`).
+Identité git locale `cabrero312936M <364541946+cabrero312936M@users.noreply.github.com>` ; pousser avec
+`git -C C:\Users\david\Documents\Dev\trait-carre push` depuis le panneau Terminal.
+Adresse GitHub Pages prévue : https://cabrero312936M.github.io/trait-carre/ (Pages à activer : Settings → Pages →
+branche `main`, dossier racine). **Bumper `VERSION` dans `sw.js` à chaque push.**
 
 ## Concept (demandé par David)
 Retrouver l'ambiance de sa première console de salon : **noir et blanc**, balle **carrée**,
@@ -56,5 +60,4 @@ scores, fins de partie, briques, raquette qui rétrécit OK. **Pas encore testé
 
 ## Pistes / questions ouvertes
 - Test iPad : réglage de la difficulté de l'ordinateur, taille des raquettes, volume des bips.
-- Publier sur GitHub Pages (dépôt public, identité noreply, bumper `VERSION` dans `sw.js` à chaque push).
 - Idées : variante « squash » (mur unique, 2 joueurs en alternance), raquettes petites/grandes.
