@@ -38,7 +38,7 @@ body.tele #tele{display:block}
    ===================================================================== */
 const H = 150, PAS = 1 / 240;            // pas de simulation fixe (pas de balle qui traverse)
 const cv = document.getElementById("ecran"), cx = cv.getContext("2d");
-let W = 200, S = 4, OX = 0, DPR = 1;
+let W = 200, S = 4, OX = 0, OY = 0, DPR = 1;   // OY : bandes noires haut/bas sur écran presque carré
 
 /* ---------- options et records (gardés sur l'iPad) ---------- */
 const OPT_DEF = {jeu: "tennis", joueurs: 1, niveau: 1, vitesse: 0, son: true, tele: true};
@@ -76,8 +76,8 @@ let BLANC = "#fff";
 function R(x, y, w, h) { P(Math.round(x), Math.round(y), w, h); }
 // P : rectangle libre (texte, briques)
 function P(x, y, w, h) {
-  const a = Math.round(OX + x * S), b = Math.round(y * S);
-  cx.fillRect(a, b, Math.round(OX + (x + w) * S) - a, Math.round((y + h) * S) - b);
+  const a = Math.round(OX + x * S), b = Math.round(OY + y * S);
+  cx.fillRect(a, b, Math.round(OX + (x + w) * S) - a, Math.round(OY + (y + h) * S) - b);
 }
 function texte(s, x, y, k, al) {
   s = norm(s);
@@ -141,7 +141,7 @@ const son = {
 
 /* ---------- commandes : doigts, souris, clavier ---------- */
 const ptrs = new Map(), touches = new Set();
-const enUnites = e => ({x: (e.clientX * DPR - OX) / S, y: e.clientY * DPR / S});
+const enUnites = e => ({x: (e.clientX * DPR - OX) / S, y: (e.clientY * DPR - OY) / S});
 cv.addEventListener("pointerdown", e => {
   e.preventDefault(); audioOn();
   const u = enUnites(e);
@@ -607,7 +607,8 @@ function mettreAJour(dt) {
 function redimensionner() {
   DPR = window.devicePixelRatio || 1;
   cv.width = Math.round(innerWidth * DPR); cv.height = Math.round(innerHeight * DPR);
-  S = cv.height / H; W = Math.max(120, Math.floor(cv.width / S)); OX = (cv.width - W * S) / 2;
+  S = Math.min(cv.height / H, cv.width / 200);       // au moins 200 unités de large (le menu y tient)
+  W = Math.floor(cv.width / S); OX = (cv.width - W * S) / 2; OY = (cv.height - H * S) / 2;
   if (jeu && jeu.disposer) jeu.disposer();
 }
 addEventListener("resize", redimensionner);

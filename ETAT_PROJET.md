@@ -7,8 +7,7 @@ Jeu pour iPad créé le 21/12/2026, même technique que Solitaire breton : un se
 Dépôt git public **`cabrero312936M/trait-carre`** (créé par David le 21/12, premier push `b4e331a`).
 Identité git locale `cabrero312936M <364541946+cabrero312936M@users.noreply.github.com>` ; pousser avec
 `git -C C:\Users\david\Documents\Dev\trait-carre push` depuis le panneau Terminal.
-Adresse GitHub Pages prévue : https://cabrero312936M.github.io/trait-carre/ (Pages à activer : Settings → Pages →
-branche `main`, dossier racine). **Bumper `VERSION` dans `sw.js` à chaque push.**
+**En ligne depuis le 21/12/2026 : https://cabrero312936M.github.io/trait-carre/** (GitHub Pages, `main`, racine). **Bumper `VERSION` dans `sw.js` à chaque push.**
 
 ## Concept (demandé par David)
 Retrouver l'ambiance de sa première console de salon : **noir et blanc**, balle **carrée**,
@@ -36,13 +35,16 @@ Son oui/non · Écran « Télé » (lignes de balayage + halo, par défaut) ou �
 Records casse-brique par vitesse dans `trait-carre-records`.
 
 ## Technique
-- Grille logique de **150 unités de haut**, largeur selon l'écran ; tout est agrandi → gros pixels.
+- Grille logique de **150 unités de haut**, largeur selon l'écran (au moins 200 : sur écran presque carré,
+  bandes noires en haut et en bas, décalage `OY`) ; tout est agrandi → gros pixels.
   `R()` cale les objets sur la grille (mouvement qui « saute » comme à l'époque), `P()` pour texte/briques.
 - Police 3×5 maison (`FONT`), accents retirés automatiquement. Le « & » rendait mal → titre « TRAIT ET CARRE ».
 - Physique à pas fixe 1/240 s. Rebond raquette en 7 zones d'angle, accélération à chaque touche.
 - IA : prédiction du point d'impact avec rebonds, temps de réaction + erreur selon le niveau.
 - Sons : WebAudio, ondes carrées courtes (raquette 490 Hz, mur 245 Hz, point 122 Hz grave).
   Sur iPad, le son ne démarre qu'après le premier toucher (règle Safari) ; vérifier le volume.
+- Le panneau navigateur de l'app Claude refuse tout service worker (même celui de Solitaire) : ne pas
+  prendre cette erreur console pour un bug.
 - `g.balle` exposé sur chaque jeu : sert aux tests automatiques (robot) dans la console.
 - Icône : `outils/icone.svg` → `powershell -ExecutionPolicy Bypass -File outils\faire_icones.ps1`.
 

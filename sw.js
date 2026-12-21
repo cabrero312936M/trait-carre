@@ -1,6 +1,6 @@
 // Mode hors ligne : ne s'active qu'en HTTPS (GitHub Pages) ou sur localhost.
 // Réseau d'abord (mises à jour), cache en secours sans connexion. Changer VERSION pour purger.
-const VERSION = "trait-carre-v1";
+const VERSION = "trait-carre-v2";
 const CORE = ["./", "index.html", "manifest.webmanifest", "icones/icone-180.png", "icones/icone-192.png", "icones/icone-512.png"];
 
 self.addEventListener("install", e => {
